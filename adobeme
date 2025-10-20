@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>เครื่องมือเตรียม Metadata สำหรับ Stock Media (Adobe Stock Ready)</title>
+    <!-- โหลด Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- โหลด Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f4f8; /* สีพื้นหลังอ่อนลง */
+            display: flex;
+            justify-content: center;
+            padding: 2rem 1rem;
+        }
+        .container-card {
+            max-width: 950px;
+            width: 100%;
+            background: white;
+            border-radius: 1.5rem;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+            padding: 2.5rem;
+            animation: fadeIn 0.5s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .loading-ring {
+            border: 4px solid #e5e7eb;
+            border-top: 4px solid #10b981; /* สีเขียวสำหรับความเป็นมืออาชีพ */
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        /* Custom scrollbar for better look */
+        .overflow-y-scroll::-webkit-scrollbar {
+            width: 8px;
+        }
+        .overflow-y-scroll::-webkit-scrollbar-thumb {
+            background-color: #a7f3d0;
+            border-radius: 10px;
+        }
+        .overflow-y-scroll::-webkit-scrollbar-track {
+            background: #f0fdf4;
+        }
+        .keywords-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            max-height: 15rem; /* จำกัดความสูง */
+            overflow-y: scroll;
+            padding: 0.5rem;
+            background-color: #f7fef7;
+            border-radius: 0.5rem;
+        }
+    </style>
+    <script>
+        // กำหนดรายการหมวดหมู่สำหรับการจำแนกประเภท
+        const CATEGORIES = [
+            "Animals", "Buildings and Architecture", "Business", "Drinks", "The Environment",
+            "States of Mind", "Food", "Graphic Resources", "Hobbies and Leisure", "Industry",
+            "Landscapes", "Lifestyle", "People", "Plants and Flowers", "Culture and Religion",
+            "Science", "Social Issues", "Sports", "Technology", "Transport", "Travel"
+        ];
+        
+        // JSON Schema สำหรับกำหนดรูปแบบผลลัพธ์จาก AI
+        const RESPONSE_SCHEMA = {
+            type: "OBJECT",
+            properties: {
+                // เปลี่ยนเป็นภาษาอังกฤษ
+                "title_en": { "type": "STRING", "description": "English commercial title, highly descriptive, maximum 200 words."},
+                "keywords_en": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "List of 50 comprehensive and commercially focused English keywords."},
+                "category": { "type": "STRING", "description": `The single most suitable category from the list: ${CATEGORIES.join(', ')}`}
+            },
+            "propertyOrdering": ["title_en", "keywords_en", "category"]
+        };
+
+        const MODEL_NAME = 'gemini-2.5-flash-preview-09-2025';
+        const MAX_RETRIES = 5;
+
+        // ฟังก์ชันแปลงไฟล์เป็น Base64 และเรียกใช้ API
+        async function analyzeMedia() {
+            const fileInput = document.getElementById('mediaFile');
+            const file = fileInput.files[0];
+            const outputDiv = document.getElementById('output');
+            const statusDiv = document.getElementById('statusMessage');
+            
+            outputDiv.innerHTML = '';
+            statusDiv.className = "text-center text-blue-600 mb-4";
+            statusDiv.textContent = 'กำลังประมวลผล... กำลังส่งไฟล์ไปยัง AI เพื่อสร้าง Metadata ภาษาอังกฤษ';
+            document.getElementById('analyzeBtn').disabled = true;
+
+            if (!file) {
+                statusDiv.className = "text-center text-red-600 mb-4";
+                statusDiv.textContent = 'กรุณาเลือกไฟล์รูปภาพหรือวิดีโอก่อน';
+                document.getElementById('analyzeBtn').disabled = false;
+                return;
+            }
+
+            // ตรวจสอบขนาดไฟล์ (จำกัดที่ 30MB เพื่อรองรับวิดีโอ/รูปภาพความละเอียดสูง)
+            const MAX_SIZE_MB = 30; // *** UPDATED LIMIT TO 30MB ***
+            if (file.size > MAX_SIZE_MB * 1024 * 1024) {
+                statusDiv.className = "text-center text-red-600 mb-4";
+                statusDiv.textContent = `ขนาดไฟล์ใหญ่เกิน ${MAX_SIZE_MB}MB กรุณาเลือกไฟล์ที่เล็กลง`;
+                document.getElementById('analyzeBtn').disabled = false;
+                return;
+            }
+
+            try {
+                const base64Data = await getBase64(file);
+                const mimeType = file.type;
+
+                // เปลี่ยน Query ให้เน้นการสร้างผลลัพธ์เป็นภาษาอังกฤษ
+                const userQuery = "Please analyze the content of this media thoroughly and generate a Title (maximum 200 words), 50 Keywords highly focused on commercial search, and the single most suitable Category from the defined list. All output must be in ENGLISH.";
+                
+                // เปลี่ยน System Prompt ให้เน้นการสร้างผลลัพธ์เป็นภาษาอังกฤษ
+                const systemPrompt = `You are a world-class Stock Media Metadata expert (e.g., Adobe Stock). Your task is to analyze the image/video and generate structured metadata in ENGLISH according to the requirements and the defined JSON Schema. 
+                The title must be a maximum of 200 words, highly descriptive, and commercially attractive.
+                The keywords must be 50 words, diverse, comprehensive, and focused on high-selling search terms.
+                The category must be one single selection only from this list: ${CATEGORIES.join(', ')}
+                Please ensure you respond only with the valid JSON object and no other surrounding text.`;
+
+                const payload = {
+                    contents: [
+                        {
+                            role: "user",
+                            parts: [
+                                { text: userQuery },
+                                {
+                                    inlineData: {
+                                        mimeType: mimeType,
+                                        data: base64Data
+                                    }
+                                }
+                            ]
+                        }
+                    ],
+                    systemInstruction: {
+                        parts: [{ text: systemPrompt }]
+                    },
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: RESPONSE_SCHEMA
+                    }
+                };
+
+                const apiKey = "";
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+
+                let result = null;
+                let lastError = null;
+                
+                // Exponential Backoff
+                for (let i = 0; i < MAX_RETRIES; i++) {
+                    try {
+                        const response = await fetch(apiUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        
+                        if (!response.ok) {
+                            const errorBody = await response.json();
+                            throw new Error(`API Error: ${response.status} - ${JSON.stringify(errorBody)}`);
+                        }
+                        
+                        result = await response.json();
+                        break; // Success, exit loop
+                    } catch (error) {
+                        lastError = error;
+                        console.error(`Attempt ${i + 1} failed:`, error);
+                        if (i < MAX_RETRIES - 1) {
+                            const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+                            await new Promise(resolve => setTimeout(resolve, delay));
+                        }
+                    }
+                }
+
+                if (!result) {
+                    throw new Error(`การเรียก API ล้มเหลวหลังจาก ${MAX_RETRIES} ครั้ง: ${lastError.message}`);
+                }
+
+                // การแยกวิเคราะห์ผลลัพธ์
+                const jsonText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!jsonText) {
+                    throw new Error("AI ไม่ได้ส่งข้อความ JSON กลับมา");
+                }
+                
+                const parsedJson = JSON.parse(jsonText);
+                displayResults(parsedJson);
+                statusDiv.className = "text-center text-green-600 mb-4";
+                statusDiv.textContent = '✅ วิเคราะห์สำเร็จ! ข้อมูล (ภาษาอังกฤษ) พร้อมสำหรับการอัปโหลดไปยัง Adobe Stock';
+
+            } catch (error) {
+                console.error("เกิดข้อผิดพลาดในการวิเคราะห์:", error);
+                statusDiv.className = "text-center text-red-600 mb-4";
+                statusDiv.textContent = `❌ เกิดข้อผิดพลาด: ${error.message}. โปรดตรวจสอบคอนโซล`;
+            } finally {
+                document.getElementById('analyzeBtn').disabled = false;
+            }
+        }
+
+        // ฟังก์ชันแปลงไฟล์เป็น Base64
+        function getBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => {
+                    // ลบส่วน mimeType: data:image/jpeg;base64,
+                    const base64String = reader.result.split(',')[1]; 
+                    resolve(base64String);
+                };
+                reader.onerror = error => reject(error);
+            });
+        }
+
+        // ฟังก์ชันแสดงผลลัพธ์
+        function displayResults(data) {
+            const outputDiv = document.getElementById('output');
+            
+            // เปลี่ยนหัวข้อและตัวแปรที่แสดงผลเป็นภาษาอังกฤษ
+            const titleHtml = `
+                <div class="mb-6 p-4 bg-green-50 border-l-4 border-green-500 rounded-lg shadow-md">
+                    <h3 class="text-xl font-semibold text-green-800 mb-2 flex items-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                        </svg>
+                        Commercial Title (English)
+                    </h3>
+                    <p class="text-gray-700 whitespace-pre-wrap">${data.title_en || 'No data found'}</p>
+                </div>
+            `;
+
+            const categoryHtml = `
+                <div class="mb-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded-lg shadow-md">
+                    <h3 class="text-xl font-semibold text-blue-800 mb-2 flex items-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5m2 8h2m-4 6h4m4-12v6m-2-2h-3M4 7h16a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2z" />
+                        </svg>
+                        Main Category
+                    </h3>
+                    <p class="text-gray-700 font-bold">${data.category || 'No data found'}</p>
+                </div>
+            `;
+
+            const keywordsHtml = `
+                <div class="p-4 bg-yellow-50 border-l-4 border-yellow-500 rounded-lg shadow-md">
+                    <h3 class="text-xl font-semibold text-yellow-800 mb-3 flex items-center">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5m2 8h2m-4 6h4m4-12v6m-2-2h-3M4 7h16a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2z" />
+                        </svg>
+                        50 Keywords (English)
+                    </h3>
+                    <div class="keywords-container">
+                        ${(data.keywords_en || []).map(k => `<span class="px-3 py-1 text-sm font-medium bg-yellow-200 text-yellow-800 rounded-full shadow-sm">${k}</span>`).join('')}
+                    </div>
+                    <p class="text-sm text-gray-500 mt-3">Keyword Count: <span class="font-bold">${data.keywords_en ? data.keywords_en.length : 0}</span> (Target 50)</p>
+                </div>
+            `;
+
+            outputDiv.innerHTML = titleHtml + categoryHtml + keywordsHtml;
+        }
+
+        // ฟังก์ชันแสดงตัวอย่างสื่อที่อัปโหลด
+        function previewMedia() {
+            const fileInput = document.getElementById('mediaFile');
+            const previewContainer = document.getElementById('mediaPreview');
+            const file = fileInput.files[0];
+
+            previewContainer.innerHTML = '';
+            
+            if (file) {
+                const url = URL.createObjectURL(file);
+                if (file.type.startsWith('image/')) {
+                    previewContainer.innerHTML = `<img src="${url}" class="max-h-64 w-full object-contain rounded-lg border border-gray-300 p-2" alt="ตัวอย่างรูปภาพ">`;
+                } else if (file.type.startsWith('video/')) {
+                    previewContainer.innerHTML = `<video controls src="${url}" class="max-h-64 w-full object-contain rounded-lg border border-gray-300 p-2">เบราว์เซอร์ของคุณไม่รองรับการเล่นวิดีโอ</video>`;
+                } else {
+                    previewContainer.innerHTML = `<p class="text-red-500 p-4">รูปแบบไฟล์ไม่รองรับการแสดงตัวอย่าง (${file.type})</p>`;
+                }
+            } else {
+                 previewContainer.innerHTML = `<p class="text-gray-400">ตัวอย่างสื่อที่อัปโหลดจะแสดงที่นี่</p>`;
+            }
+        }
+        
+        // เมื่อโหลดหน้าเว็บเสร็จแล้ว
+        document.addEventListener('DOMContentLoaded', () => {
+             // เพิ่มฟังก์ชันแสดงตัวอย่างเมื่อมีการเลือกไฟล์
+            document.getElementById('mediaFile').addEventListener('change', previewMedia);
+            document.getElementById('analyzeBtn').addEventListener('click', analyzeMedia);
+
+            // แสดงรายการหมวดหมู่ที่เป็นไปได้
+            document.getElementById('categoryList').innerHTML = CATEGORIES
+                .map(c => `<span class="px-2 py-0.5 text-xs bg-gray-200 text-gray-700 rounded-lg shadow-sm">${c}</span>`)
+                .join('');
+        });
+
+    </script>
+</head>
+<body>
+    <div class="container-card">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-extrabold text-gray-800">เครื่องมือเตรียม Metadata สำหรับ Stock Media (Thai)</h1>
+            <p class="text-gray-500 mt-2 text-lg">ใช้ AI วิเคราะห์รูปภาพ/วิดีโอ เพื่อสร้างชื่อเรื่อง, 50 คำสำคัญ และหมวดหมู่ สำหรับขายบนแพลตฟอร์มอย่าง <span class="font-bold text-red-500">Adobe Stock</span></p>
+        </header>
+
+        <!-- ส่วนอัปโหลดไฟล์ -->
+        <section class="mb-8 p-6 bg-white border border-green-300 rounded-xl shadow-lg">
+            <h2 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
+                1. อัปโหลดสื่อ (รูปภาพ/วิดีโอ) 
+            </h2>
+            <input type="file" id="mediaFile" accept="image/*,video/*" class="w-full text-sm text-gray-500
+                file:mr-4 file:py-2 file:px-4
+                file:rounded-full file:border-0
+                file:text-sm file:font-semibold
+                file:bg-green-100 file:text-green-700
+                hover:file:bg-green-200 transition duration-300 mb-4"
+            />
+            
+            <!-- อัปเดตข้อความจำกัดขนาดไฟล์เป็น 30MB -->
+            <div id="mediaPreview" class="mb-6 flex justify-center items-center h-64 bg-gray-100 rounded-lg border-2 border-dashed border-gray-300">
+                <p class="text-gray-400">ตัวอย่างสื่อที่อัปโหลดจะแสดงที่นี่ (จำกัดไฟล์ไม่เกิน 30MB)</p>
+            </div>
+
+            <button id="analyzeBtn" onclick="analyzeMedia()" class="w-full bg-green-600 text-white py-3 rounded-xl font-bold text-lg hover:bg-green-700 transition duration-300 shadow-xl shadow-green-200/50 flex justify-center items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                AI ประมวลผลและสร้าง Metadata (คลิก)
+            </button>
+        </section>
+
+        <!-- ส่วนสถานะและผลลัพธ์ -->
+        <section class="p-6 bg-white border border-gray-200 rounded-xl shadow-lg">
+            <h2 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
+                2. ผลลัพธ์ Metadata ที่พร้อมใช้งาน (ภาษาอังกฤษ)
+            </h2>
+            
+            <div id="statusMessage" class="text-center text-gray-500 mb-6 h-8 flex justify-center items-center">
+                <p>โปรดอัปโหลดไฟล์และกดปุ่มวิเคราะห์...</p>
+            </div>
+
+            <div id="output" class="min-h-80">
+                <div class="p-6 text-center text-gray-400 bg-gray-50 rounded-xl border border-dashed border-gray-300">
+                    <p class="text-lg mb-2">ข้อมูลเมตาจะปรากฏที่นี่</p>
+                    <p>ชื่อเรื่อง | หมวดหมู่ | คำสำคัญ 50 คำ</p>
+                </div>
+            </div>
+            
+            <!-- รายการหมวดหมู่ที่ใช้ -->
+            <div class="mt-8 pt-4 border-t border-gray-200">
+                <h3 class="text-lg font-semibold text-gray-600 mb-2">รายการหมวดหมู่ที่ใช้ในการจำแนก:</h3>
+                <div id="categoryList" class="flex flex-wrap gap-2 text-sm">
+                    <!-- รายการหมวดหมู่จะถูกแทรกที่นี่โดย JavaScript -->
+                </div>
+            </div>
+        </section>
+
+    </div>
+</body>
+</html>
